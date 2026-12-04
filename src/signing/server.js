@@ -33,10 +33,13 @@ async function send(operation) {
   // the S1 swap but the swap needs 401,135 gas, and the transaction
   // reverted on-chain (Dec 4 2026, tx 0x1a8c5eb8...). resolveGasLimit
   // estimates on-chain right before sending and takes the larger of the
-  // quote and the estimate + 20%. If estimation says the tx would
-  // revert, it throws and the send is refused before any gas is spent.
-  // (The gas limit is not part of the HMAC canonical operation, so
-  // resolving it here does not invalidate the authorization.)
+  // quote and the estimate + 20%. It FAILS CLOSED: if estimation is
+  // unavailable for any reason (revert, transport, RPC down) it throws
+  // and the send is refused before any gas is spent — there is no
+  // fallback to the quoted limit, which the Dec 4 incident proved can
+  // be too low. (The gas limit is not part of the HMAC canonical
+  // operation, so resolving it here does not invalidate the
+  // authorization.)
   const gasLimit = await resolveGasLimit({
     ...tx,
     apiGasLimit: operation.tx.gasLimit,

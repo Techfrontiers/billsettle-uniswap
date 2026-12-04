@@ -87,6 +87,18 @@ test('signing server: health, authorize, tamper refusal, confirm-before-execute'
   assert.equal(badSign.data.ok, false);
   assert.equal(badSign.data.reason, 'OPERATION_MISMATCH');
 
+  // The untampered operation is also refused — and NO transaction is
+  // sent — because its gas cannot be estimated. The swap calldata
+  // ('0x1234' to the Universal Router) reverts on estimation, and the
+  // throwaway wallet holds no ETH either; either way resolveGasLimit
+  // FAILS CLOSED (no fallback to the quoted limit) and the Signing
+  // Service returns SEND_FAILED before wallet.sendTransaction is ever
+  // reached. A server that cannot estimate must not send.
+  const noEstimate = await post('/sign', { authId: auth.data.authId, operation: swapOp, hmac: auth.data.hmac });
+  assert.equal(noEstimate.data.ok, false);
+  assert.equal(noEstimate.data.reason, 'SEND_FAILED');
+  assert.equal(noEstimate.data.txHash, undefined, 'no transaction was created');
+
   // Confirm before execution fails.
   const confirm = await post('/confirm', { authId: auth.data.authId });
   assert.equal(confirm.data.ok, false);

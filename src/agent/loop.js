@@ -5,15 +5,20 @@
 //      must never move money.)
 //   3. NEEDS_APPROVAL -> held for the owner. Zero signing calls.
 //   4. APPROVE ->
-//      a. Build the swap plan (Uniswap quote, validated, preflighted).
-//      b. Authorize + sign the SWAP via the Signing Service (separate
+//      a. Fetch the seller's payment requirements (HTTP 402 `accepts`) and
+//         verify them against the offer + allowlist (x402-style). A seller
+//         that asks for a different network, asset, amount or wallet is
+//         refused with zero transactions — the buyer never swaps for a
+//         payment it cannot verify.
+//      b. Build the swap plan (Uniswap quote, validated, preflighted).
+//      c. Authorize + sign the SWAP via the Signing Service (separate
 //         process holds the key). Verify the swap receipt AND the agent's
 //         USDC balance gain.
-//      c. Authorize + sign the PAYMENT (USDC transfer to the seller) via
+//      d. Authorize + sign the PAYMENT (USDC transfer to the seller) via
 //         the Signing Service. Verify the payment receipt AND the seller's
 //         USDC balance gain.
-//      d. Verify delivery (the seller releases the goods after /settle).
-//      e. Confirm both authorizations, log, audit.
+//      e. Verify delivery (the seller releases the goods after /settle).
+//      f. Confirm both authorizations, log, audit.
 //   Any failure after the swap but before the payment leaves the USDC in
 //   the agent's wallet (not lost, just unspent) — the result says so.
 //
@@ -25,8 +30,8 @@ import { findSeller } from '../seller/registry.js';
 import { buildSwapPlan, verifySwap } from '../uniswap/swap.js';
 import { authorize, signSwap, signPayment, confirm } from '../signing/client.js';
 import { buildErc20TransferTx, getTokenBalance, explorerTxUrl } from '../chain/evm.js';
-import { USDC_ADDRESS, AGENT_ADDRESS } from '../config.js';
-import { fetchDelivery } from '../seller/client.js';
+import { USDC_ADDRESS, USDC_DECIMALS, AGENT_ADDRESS } from '../config.js';
+import { fetchDelivery, fetchPaymentRequirements, verifyAccepts } from '../seller/client.js';
 import { appendDecision } from '../audit/log.js';
 
 // Verify the payment receipt + the seller's USDC balance gain. The receipt
@@ -57,6 +62,21 @@ export async function verifyPayment(receipt, { beforeUsdc, amountUsdc, sellerWal
 export function mockDeps() {
   let mockUsdc = 0;
   return {
+    // The mock seller's 402 accepts always match the purchase — the loop
+    // tests override this to return mismatched accepts when they need to.
+    fetchPaymentRequirementsFn: async (purchase) => ({
+      accepts: [
+        {
+          scheme: 'exact',
+          network: 'eip155:11155111',
+          asset: USDC_ADDRESS,
+          amount: String(Math.round(purchase.priceUsdc * 10 ** USDC_DECIMALS)),
+          payTo: purchase.sellerWallet,
+          maxTimeoutSeconds: 300,
+        },
+      ],
+    }),
+    verifyAcceptsFn: verifyAccepts,
     buildSwapPlanFn: async (purchase) => ({
       ok: true,
       plan: {
@@ -113,6 +133,8 @@ export function mockDeps() {
 }
 
 const LIVE_DEPS = {
+  fetchPaymentRequirementsFn: fetchPaymentRequirements,
+  verifyAcceptsFn: verifyAccepts,
   buildSwapPlanFn: buildSwapPlan,
   authorizeFn: authorize,
   signSwapFn: signSwap,
@@ -170,6 +192,25 @@ export async function runPurchase(purchase, { mode = 'live', context = {}, deps 
 
   // --- APPROVE: swap, then pay ----------------------------------------------
   policyContext.seenPurchaseIds.add(purchase.id);
+
+  // (a0) Payment requirements — the seller's 402 `accepts`. The buyer
+  // asks how the seller wants to be paid and verifies the terms against
+  // the offer + allowlist BEFORE swapping any ETH. A seller that asks
+  // for a different network, asset, amount or wallet — or that cannot be
+  // reached — is refused with zero transactions.
+  let accepts;
+  try {
+    const reqResult = await d.fetchPaymentRequirementsFn(purchase);
+    accepts = reqResult.accepts;
+  } catch (err) {
+    log('PAYMENT_REQUIREMENTS_FAILED', { reason: 'PAYMENT_REQUIREMENTS_FAILED', detail: err.message });
+    return { outcome: 'failed', purchase, decision, stage: 'payment_requirements', reason: 'PAYMENT_REQUIREMENTS_FAILED', detail: err.message, swapTx: null, paymentTx: null };
+  }
+  const acceptsCheck = d.verifyAcceptsFn(accepts, { priceUsdc: purchase.priceUsdc, sellerWallet: purchase.sellerWallet });
+  if (!acceptsCheck.ok) {
+    log('PAYMENT_REQUIREMENTS_MISMATCH', { reason: acceptsCheck.reason, detail: acceptsCheck.detail });
+    return { outcome: 'failed', purchase, decision, stage: 'payment_requirements', reason: acceptsCheck.reason, detail: acceptsCheck.detail, swapTx: null, paymentTx: null };
+  }
 
   // (a) Swap plan.
   const planResult = await d.buildSwapPlanFn(purchase);

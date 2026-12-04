@@ -68,28 +68,44 @@ export function explorerTxUrl(txHash) {
 // sending, and the limit is the larger of the quote and the estimate
 // plus a 20% safety buffer.
 //
-// If estimation fails because the transaction would revert, the error is
-// re-thrown — the caller must refuse to send a doomed transaction (it
-// would burn gas and revert on-chain). If estimation fails for a
-// transport reason, the quoted limit is used when present; otherwise
-// null is returned and the caller omits the gas limit so ethers
-// estimates it at send time.
+// WHY 20%: the measured shortfall was 4.3%, and the buffer must cover
+// both the API's underestimate and any state drift between the estimate
+// and the send (a few blocks of pool activity). 20% is ~5x the observed
+// error, so a repeat of the same 4.3% miss still leaves headroom; it
+// costs nothing extra on success (unused gas is refunded) and only
+// raises the worst-case fee the agent is willing to pay. The live
+// re-run after the fix resolved to 481,362 (max(384,697, 401,135) x 1.2)
+// and succeeded with gasUsed 298,258 — well inside the limit.
+//
+// FAIL CLOSED: if estimation fails for ANY reason, this throws and the
+// caller must refuse to send. There is NO fallback to the quoted limit
+// (the Dec 4 incident proved the quoted limit can be too low — falling
+// back to it would re-introduce exactly the revert this fix prevents)
+// and no fallback to "let ethers estimate at send time" (an estimation
+// that just failed is not going to succeed a millisecond later, and a
+// send without a verified limit is a send on hope). A transient RPC
+// failure therefore fails the purchase with no transaction; the operator
+// retries the purchase instead of risking a revert. If estimation says
+// the transaction would revert, the error is re-thrown for the same
+// reason — the caller must refuse a doomed transaction.
 export const GAS_LIMIT_BUFFER_PERCENT = 20;
 
 export async function resolveGasLimit({ to, data, value, apiGasLimit, from, provider: prov } = {}) {
   const p = prov ?? provider();
-  let estimate = null;
+  let estimate;
   try {
     estimate = await p.estimateGas({ to, data, value: BigInt(value ?? '0'), from });
   } catch (err) {
     // A revert during estimation means the tx would revert on-chain.
-    // ethers marks that CALL_EXCEPTION; anything else is a transport
-    // problem and we fall back to the quoted limit.
+    // Any other failure (transport, RPC down, rate limit) means the
+    // estimate is unavailable. Either way the send is refused: there is
+    // no safe limit to fall back to. See the FAIL CLOSED note above.
     if (err && err.code === 'CALL_EXCEPTION') {
       throw new Error(`gas estimation failed: transaction would revert: ${err.message}`);
     }
-    if (apiGasLimit != null) return BigInt(apiGasLimit);
-    return null;
+    throw new Error(
+      `gas estimation unavailable: ${err?.message || err} — refusing to send without an on-chain estimate`,
+    );
   }
   const api = apiGasLimit != null ? BigInt(apiGasLimit) : 0n;
   const base = api > estimate ? api : estimate;

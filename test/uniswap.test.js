@@ -18,6 +18,8 @@ function goodQuote(overrides = {}) {
     amountOut: '5000000', // 5 USDC
     tokenIn: '0x0000000000000000000000000000000000000000',
     tokenOut: USDC_ADDRESS,
+    chainId: 11155111,
+    swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
     swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '2000000000000000' },
     ...overrides,
   };
@@ -111,6 +113,42 @@ test('buildSwapPlan refuses non-CLASSIC (UniswapX/Dutch) routing', async () => {
   });
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'NON_CLASSIC_ROUTING');
+});
+
+test('buildSwapPlan refuses a quote for the wrong input token (not native ETH)', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ tokenIn: '0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14' }), // WETH, not native ETH
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_WRONG_TOKEN_IN');
+});
+
+test('buildSwapPlan refuses a quote for the wrong output token (not USDC)', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ tokenOut: '0x0000000000000000000000000000000000000001' }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_WRONG_TOKEN_OUT');
+});
+
+test('buildSwapPlan refuses a quote on the wrong chain (not Sepolia)', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ chainId: 1 }), // mainnet, not Sepolia
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_WRONG_CHAIN');
+});
+
+test('buildSwapPlan refuses a quote for a different swapper (not the agent wallet)', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ swapper: '0x0000000000000000000000000000000000000001' }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_WRONG_SWAPPER');
 });
 
 test('buildSwapPlan refuses a swap to a non-Router destination', async () => {

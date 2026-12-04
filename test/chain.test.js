@@ -101,31 +101,39 @@ test('resolveGasLimit: a reverting transaction is refused (estimation throws CAL
   );
 });
 
-test('resolveGasLimit: a transport failure falls back to the quoted limit', async () => {
+test('resolveGasLimit: a transport failure FAILS CLOSED (no fallback to the quoted limit)', async () => {
+  // The Dec 4 incident proved the quoted limit can be too low (384,697
+  // quoted vs 401,135 needed). Falling back to it would re-introduce the
+  // revert, so an unavailable estimate refuses the send outright — the
+  // caller gets no limit and must not send.
   const netErr = new Error('fetch failed');
   netErr.code = 'NETWORK_ERROR';
   const mockProvider = { estimateGas: async () => { throw netErr; } };
-  const limit = await resolveGasLimit({
-    to: UNIVERSAL_ROUTER_ADDRESS,
-    data: '0x1234',
-    value: '0',
-    apiGasLimit: '384697',
-    from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
-    provider: mockProvider,
-  });
-  assert.equal(limit, 384697n);
+  await assert.rejects(
+    () => resolveGasLimit({
+      to: UNIVERSAL_ROUTER_ADDRESS,
+      data: '0x1234',
+      value: '0',
+      apiGasLimit: '384697',
+      from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+      provider: mockProvider,
+    }),
+    /gas estimation unavailable/,
+  );
 });
 
-test('resolveGasLimit: a transport failure with no quote returns null (let ethers estimate)', async () => {
+test('resolveGasLimit: a transport failure with no quote also fails closed', async () => {
   const netErr = new Error('fetch failed');
   netErr.code = 'NETWORK_ERROR';
   const mockProvider = { estimateGas: async () => { throw netErr; } };
-  const limit = await resolveGasLimit({
-    to: UNIVERSAL_ROUTER_ADDRESS,
-    data: '0x1234',
-    value: '0',
-    from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
-    provider: mockProvider,
-  });
-  assert.equal(limit, null);
+  await assert.rejects(
+    () => resolveGasLimit({
+      to: UNIVERSAL_ROUTER_ADDRESS,
+      data: '0x1234',
+      value: '0',
+      from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+      provider: mockProvider,
+    }),
+    /gas estimation unavailable/,
+  );
 });

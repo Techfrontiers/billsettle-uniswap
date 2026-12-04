@@ -21,18 +21,24 @@ with **zero transactions**.
 |---|---|---|
 | Trading API client (`check_approval`, `quote`, `swap`) | `src/uniswap/client.js` | `getQuote()`, `getSwapTransaction()`, `checkApproval()`, `parseQuote()` |
 | Swap planning + validation + verification | `src/uniswap/swap.js` | `buildSwapPlan()`, `verifySwap()` |
-| EVM helpers (balances, ERC20 transfer, receipts) | `src/chain/evm.js` | `buildErc20TransferTx()`, `getTokenBalance()`, `waitForReceipt()` |
-| Agent loop (policy → swap → pay → delivery) | `src/agent/loop.js` | `runPurchase()` |
+| EVM helpers (balances, ERC20 transfer, receipts, gas) | `src/chain/evm.js` | `buildErc20TransferTx()`, `getTokenBalance()`, `waitForReceipt()`, `resolveGasLimit()` |
+| Agent loop (policy → 402 → swap → pay → delivery) | `src/agent/loop.js` | `runPurchase()` |
 | Signing Service (holds the key, separate process) | `src/signing/service.js` | `issueAuthorization()`, `sign()` |
+| Seller payment requirements (x402-style 402) | `src/seller/client.js` | `fetchPaymentRequirements()`, `verifyAccepts()` |
+| Seller settlement verification | `src/seller/verify.js` | `verifyPaymentOnChain()` |
 
-Flow: `getQuote()` (EXACT_OUTPUT, AMM-only `protocols: ["V2","V3","V4"]`)
-→ `buildSwapPlan()` validates the quote (delivers ≥ price, routing
-CLASSIC, destination is the Universal Router, agent can fund it) →
-Signing Service authorizes + sends the swap tx → `verifySwap()` checks
-the receipt *and* the agent's USDC balance gain → Signing Service
-authorizes + sends the USDC payment → payment receipt + seller balance
-verified → seller releases the goods after verifying the payment
-on-chain (`/settle`).
+Flow: `fetchOffer()` → Policy Engine (APPROVE) → `fetchPaymentRequirements()`
+(the seller's HTTP 402 `accepts`) → `verifyAccepts()` (network, asset,
+amount, payTo must match the offer + allowlist) → `getQuote()` (EXACT_OUTPUT,
+AMM-only `protocols: ["V2","V3","V4"]`) → `buildSwapPlan()` validates the
+quote (native ETH in, USDC out, Sepolia, agent as swapper, delivers ≥ price,
+routing CLASSIC, destination is the Universal Router, agent can fund it) →
+Signing Service authorizes + sends the swap tx (gas estimated on-chain,
+fail-closed) → `verifySwap()` checks the receipt *and* the agent's USDC
+balance gain → Signing Service authorizes + sends the USDC payment →
+payment receipt + seller balance verified → seller releases the goods after
+verifying the payment on-chain (`/settle`: sender, token, recipient, amount,
+no replay) → the goods are the seller's own offer.
 
 Key facts: Sepolia chainId `11155111`; USDC
 `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` (6 decimals, Circle
@@ -40,6 +46,16 @@ testnet USDC); Universal Router 2.1.2
 `0x7E4f6c5e954Da5c61B3423D81E2277431Ac043f3`; agent wallet
 `0x84e3dE15B3355A01Cd49B031747cE3e589A0F878` (fresh testnet-only keypair,
 private key in `.secrets/agent-key`, mode 600, never in git).
+
+## x402-style payment (not full x402)
+
+The seller serves HTTP 402 Payment Required with `accepts` (scheme `exact`,
+network `eip155:11155111`, asset USDC, amount, payTo) and the buyer verifies
+those terms against the offer + allowlist before swapping. This is
+**x402-style, not the full x402 protocol**: there is no x402 facilitator,
+no EIP-3009 signature and no x402 SDK in the path — the buyer verifies the
+seller's terms directly. A seller that asks for a different network, asset,
+amount or wallet is refused with zero transactions.
 
 ## Demo scenarios
 
@@ -53,11 +69,44 @@ Policy limits: per-purchase cap **10 USDC**, daily auto **100 USDC**,
 anomaly ≥ 5× seller median → owner approval. Risk bands 0–29 approve /
 30–69 needs approval / 70–100 reject. See `src/policy/engine.js`.
 
+## Live demo evidence (Sepolia, commit d7a1bd1, Dec 4 2026)
+
+The demo ran live twice. The first run's swap reverted (see Gas Estimation
+Fix below); the re-run after the fix completed S1 with real transactions,
+verified on-chain:
+
+- Swap: [0xe8ecac3b7f93191e7e44a293af43650ab5294fa9620a46c97aaa2eb38103c317](https://sepolia.etherscan.io/tx/0xe8ecac3b7f93191e7e44a293af43650ab5294fa9620a46c97aaa2eb38103c317) — status 1, block 12267866, gasLimit 481,362, gasUsed 298,258, 5 USDC received by the agent.
+- Payment: [0xa10511e99f39dc906ee9d044b00d7806d2f2f95a419b25a0f9e9400429637fbb](https://sepolia.etherscan.io/tx/0xa10511e99f39dc906ee9d044b00d7806d2f2f95a419b25a0f9e9400429637fbb) — status 1, block 12267867, 5 USDC to DataHub, goods delivered (Gold price report for 2026-12-04).
+- S2/S3 blocked with zero transactions. Agent nonce 3 (failed swap + swap + payment — no extra transactions). Balances after: agent ETH ~0.0499, agent USDC 0 (5 in, 5 out), DataHub USDC 5.
+
+The review fixes after d7a1bd1 (quote identity checks, x402 accepts
+verification, seller settlement hardening, gas fail-closed) are verified by
+tests only — the live demo has NOT been re-run against them. A live re-run
+is recommended before submission.
+
+## Gas estimation fix (commit d7a1bd1)
+
+The first live S1 swap reverted on-chain (tx
+0x1a8c5eb843ba5d354586aba47c7d94d94bcef921ab30a19c7e4e12805ac270c5,
+block 12267821, status 0). Root cause, proven by measurement: the Uniswap
+API quoted gasLimit 384,697, but the swap actually needs 401,135 gas
+(eth_estimateGas on the exact tx) — 4.3% more. The tx was sent with the
+quoted limit, a sub-call ran out of gas, and the whole tx reverted
+(gasUsed 283,316 < limit 384,697, the EVM 63/64 forwarding rule).
+`resolveGasLimit()` (src/chain/evm.js) now estimates gas on-chain right
+before sending and uses max(API quote, estimate) + a 20% buffer. The 20%
+buffer is ~5x the observed 4.3% shortfall, so a repeat of the same miss
+still leaves headroom; unused gas is refunded on success, so the buffer
+costs nothing extra. The re-run resolved to 481,362 and succeeded.
+If estimation fails for any reason (revert, transport, RPC down), the
+send is refused outright (fail-closed) — there is no fallback to the
+quoted limit, which the incident proved can be too low.
+
 ## How to run
 
 ```bash
 npm install
-npm test            # 54 mock tests, no key, no network
+npm test            # 84 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-verify, x402)
 npm run start:mock  # the three scenarios, mocked (no key, no money)
 ```
 
@@ -77,20 +126,27 @@ with Sepolia ETH (ETHGlobal Sepolia faucet, 0.1 ETH/day) and test USDC
 is obtained by swapping — the agent never needs USDC in advance. Every
 decision is logged to `data/decisions.jsonl`.
 
+Note: after pulling a new commit, restart the signer + seller processes
+so they run the new code (they load it at startup). The live demo has not
+been re-run against the post-d7a1bd1 review fixes.
+
 ## Repo layout
 
 ```
 src/
   config.js            chain, tokens, limits, ports, secret paths
   policy/engine.js     deterministic Policy Engine (pure rules)
-  agent/loop.js        buy loop: policy -> swap -> pay -> delivery
+  agent/loop.js        buy loop: policy -> 402 accepts -> swap -> pay -> delivery
   uniswap/client.js    Uniswap Trading API (quote/swap/check_approval)
   uniswap/swap.js      swap plan validation + verification
-  chain/evm.js         Sepolia RPC, ERC20, receipts
+  chain/evm.js         Sepolia RPC, ERC20, receipts, gas-limit resolution
   signing/             separate-process key holder (HMAC auth, one-time)
-  seller/              allowlist, mock sellers, seller endpoint + client
+  seller/              allowlist, mock sellers, seller endpoint + client,
+                       payment verification (verify.js), x402 accepts
   audit/log.js         decision log (JSONL)
-test/                  54 tests (policy, loop, signing, scenarios, uniswap, chain, servers)
+test/                  84 tests (policy, loop, signing, scenarios, uniswap,
+                       chain, signing-server, seller-endpoint, seller-verify,
+                       x402)
 FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
 ```
 
@@ -104,6 +160,19 @@ FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
 - The Policy Engine is pure rules; an LLM may explain a decision, never
   change one. Hard rules (limit, allowlist, wallet change, stale goods,
   mismatch, duplicate) cannot be overridden by anyone.
-- The swap is refused unless the quote delivers ≥ the price, routes
-  CLASSIC (AMM), points at the Universal Router, and the agent can fund
-  it + a gas reserve. A receipt with no USDC gain is a failed swap.
+- The buyer verifies the seller's 402 `accepts` (network, asset, amount,
+  payTo) against the offer + allowlist before swapping. A seller that
+  asks for different payment terms is refused with zero transactions.
+- The swap is refused unless the quote is for the exact swap asked for
+  (native ETH in, USDC out, Sepolia, agent as swapper), delivers ≥ the
+  price, routes CLASSIC (AMM), points at the Universal Router, and the
+  agent can fund it + a gas reserve. A receipt with no USDC gain is a
+  failed swap.
+- The swap's gas is estimated on-chain before sending (max of quote and
+  estimate + 20% buffer). If estimation is unavailable the send is
+  refused — there is no fallback to the quoted limit.
+- The seller settles a payment only when the on-chain USDC Transfer is
+  from the authorized buyer wallet, to this seller, for exactly the
+  expected amount, and the tx hash has not settled a purchase before
+  (replay refused). The goods released are the seller's own offer, never
+  the goodsType the buyer claims in the request.

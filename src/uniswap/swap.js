@@ -3,6 +3,13 @@
 // API key) and the balance reads (which need an RPC).
 //
 // Rules enforced here, before any signing is authorized:
+//   0. The quote must be for the exact swap we asked for: tokenIn is
+//      native ETH, tokenOut is the configured USDC, chainId is Sepolia
+//      (11155111), swapper is the agent wallet. A quote for a different
+//      token, chain or wallet is refused — the agent never signs a deal
+//      it did not ask for. (Fields the API omits are filled by parseQuote
+//      with the requested values, so a missing field cannot smuggle in a
+//      different deal; a PRESENT wrong value is refused.)
 //   1. The quote must deliver at least the USDC the seller charges.
 //   2. The quote's routing must be CLASSIC (AMM). A DUTCH/UniswapX quote
 //      is refused — it needs a Permit2 signature flow this demo does not
@@ -55,6 +62,37 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
     return { ok: false, reason: 'QUOTE_FAILED', detail: err.message };
   }
 
+  // Rule 0: the quote must be for the exact swap we asked for. A quote
+  // for a different token, chain or wallet is refused outright — the
+  // agent never signs a deal it did not ask for.
+  if (quote.tokenIn && quote.tokenIn.toLowerCase() !== NATIVE_ETH.toLowerCase()) {
+    return {
+      ok: false,
+      reason: 'QUOTE_WRONG_TOKEN_IN',
+      detail: `quote tokenIn ${quote.tokenIn} is not native ETH ${NATIVE_ETH}`,
+    };
+  }
+  if (quote.tokenOut && quote.tokenOut.toLowerCase() !== USDC_ADDRESS.toLowerCase()) {
+    return {
+      ok: false,
+      reason: 'QUOTE_WRONG_TOKEN_OUT',
+      detail: `quote tokenOut ${quote.tokenOut} is not USDC ${USDC_ADDRESS}`,
+    };
+  }
+  if (quote.chainId != null && Number(quote.chainId) !== CHAIN_ID) {
+    return {
+      ok: false,
+      reason: 'QUOTE_WRONG_CHAIN',
+      detail: `quote chainId ${quote.chainId} is not Sepolia ${CHAIN_ID}`,
+    };
+  }
+  if (quote.swapper && quote.swapper.toLowerCase() !== AGENT_ADDRESS.toLowerCase()) {
+    return {
+      ok: false,
+      reason: 'QUOTE_WRONG_SWAPPER',
+      detail: `quote swapper ${quote.swapper} is not the agent wallet ${AGENT_ADDRESS}`,
+    };
+  }
   // Rule 1: the quote must deliver at least the price.
   if (BigInt(quote.amountOut) < usdcToSmallest(amountOutUsdc)) {
     return {
