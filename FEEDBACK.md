@@ -40,7 +40,18 @@ the real build and the real live test on Sepolia.
   `quote` nested under `data`, but the live API has returned the quote at
   the top level too, and `swapTransaction` sometimes nested, sometimes
   top-level. I wrote defensive parsing for both. A single canonical
-  response schema in the docs would help every integrator.
+  response schema in the docs would help every integrator. (Live shape,
+  verified Dec 4 2026 on Sepolia: top level
+  `{ routing: "CLASSIC", swapTransaction, swapGasFee, quote }`; amounts
+  in `quote.input.amount` / `quote.output.amount`, not flat
+  `amountIn` / `amountOut`. The first parse of my client failed on this
+  and I had to fix it against the live response — the docs' shape is not
+  the live shape.)
+- **Testnet pool prices are far from mainnet.** The Sepolia WETH/USDC
+  pool quoted 0.000106 ETH for 5 USDC (an implied ~$47k/ETH). That is a
+  testnet artifact, not a bug — but it means a demo that assumes a
+  mainnet-like price will misjudge how much ETH a swap needs. Worth a
+  note in the testnet docs.
 - **UniswapX vs CLASSIC is a trap for small swaps.** If you do not set
   `protocols`, the API may route a small testnet swap through UniswapX
   (DUTCH), which needs a Permit2 signature flow that a simple agent has
