@@ -61,13 +61,22 @@ test('parseQuote reads the LIVE shape (verified Dec 4 2026, Sepolia)', () => {
   assert.equal(q.routing, 'CLASSIC');
   assert.equal(q.amountIn, '106024921700441');
   assert.equal(q.amountOut, '5000000');
+  assert.equal(q.tokenIn, '0x0000000000000000000000000000000000000000');
   assert.equal(q.tokenOut.toLowerCase(), '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238');
+  assert.equal(q.chainId, 11155111);
+  assert.equal(q.swapper, '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878');
+  assert.equal(q.maximumAmountIn, '106555046308943');
+  assert.equal(q.minimumAmountOut, '5000000');
   assert.ok(q.swapTransaction);
   assert.equal(q.swapTransaction.to.toLowerCase(), '0x7e4f6c5e954da5c61b3423d81e2277431ac043f3');
+  // The live swap value is hex and equals the maximum input exactly
+  // (the router receives the max and refunds the excess) — parseQuote
+  // normalizes it to a decimal string.
+  assert.equal(q.swapTransaction.value, '106555046308943');
 });
 
 test('parseQuote reads the documented shape', () => {
-  const q = parseQuote({ quote: { quoteId: 'q1', routing: 'CLASSIC', amountIn: '2000000000000000', amountOut: '5000000', swapTransaction: { to: '0xabc', data: '0x1' } } });
+  const q = parseQuote({ quote: { quoteId: 'q1', routing: 'CLASSIC', amountIn: '2000000000000000', amountOut: '5000000', tokenIn: '0x0000000000000000000000000000000000000000', tokenOut: USDC_ADDRESS, chainId: 11155111, swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878', swapTransaction: { to: '0xabc', data: '0x1' } } });
   assert.equal(q.quoteId, 'q1');
   assert.equal(q.routing, 'CLASSIC');
   assert.equal(q.amountIn, '2000000000000000');
@@ -76,7 +85,7 @@ test('parseQuote reads the documented shape', () => {
 });
 
 test('parseQuote tolerates the top-level shape (no data.quote wrapper)', () => {
-  const q = parseQuote({ quoteId: 'q2', routing: 'CLASSIC', amountIn: '100', amountOut: '5000000' });
+  const q = parseQuote({ quoteId: 'q2', routing: 'CLASSIC', amountIn: '100', amountOut: '5000000', tokenIn: '0x0000000000000000000000000000000000000000', tokenOut: USDC_ADDRESS, chainId: 11155111, swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878' });
   assert.equal(q.quoteId, 'q2');
   assert.equal(q.amountOut, '5000000');
 });
@@ -84,6 +93,30 @@ test('parseQuote tolerates the top-level shape (no data.quote wrapper)', () => {
 test('parseQuote throws when the response has no usable amounts', () => {
   assert.throws(() => parseQuote({ quote: { routing: 'CLASSIC' } }), /missing amounts/);
   assert.throws(() => parseQuote({}), /no quote object|missing amounts/);
+});
+
+// --- P1: parseQuote fails closed when the raw response omits an identity field ---
+// A quote that does not identify its token, chain or swapper cannot be
+// validated — the parser must throw instead of filling from the request.
+
+test('parseQuote throws when tokenIn is missing from the response', () => {
+  const noTokenIn = { quote: { quoteId: 'q', chainId: 11155111, swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878', input: { amount: '100', maximumAmount: '101' }, output: { amount: '5000000', token: USDC_ADDRESS } } };
+  assert.throws(() => parseQuote(noTokenIn), /missing tokenIn/);
+});
+
+test('parseQuote throws when tokenOut is missing from the response', () => {
+  const noTokenOut = { quote: { quoteId: 'q', chainId: 11155111, swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878', input: { amount: '100', token: '0x0000000000000000000000000000000000000000', maximumAmount: '101' }, output: { amount: '5000000' } } };
+  assert.throws(() => parseQuote(noTokenOut), /missing tokenOut/);
+});
+
+test('parseQuote throws when chainId is missing from the response', () => {
+  const noChain = { quote: { quoteId: 'q', swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878', input: { amount: '100', token: '0x0000000000000000000000000000000000000000', maximumAmount: '101' }, output: { amount: '5000000', token: USDC_ADDRESS } } };
+  assert.throws(() => parseQuote(noChain), /missing chainId/);
+});
+
+test('parseQuote throws when swapper is missing from the response', () => {
+  const noSwapper = { quote: { quoteId: 'q', chainId: 11155111, input: { amount: '100', token: '0x0000000000000000000000000000000000000000', maximumAmount: '101' }, output: { amount: '5000000', token: USDC_ADDRESS } } };
+  assert.throws(() => parseQuote(noSwapper), /missing swapper/);
 });
 
 test('buildSwapPlan accepts a good CLASSIC quote', async () => {
@@ -167,6 +200,104 @@ test('buildSwapPlan refuses when the agent cannot fund the swap + gas', async ()
   });
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'INSUFFICIENT_ETH');
+});
+
+// --- P1: the swap tx value must match the quote's input ---
+// Live semantics (EXACT_OUTPUT): swapTransaction.value ==
+// input.maximumAmount (the router receives the max and refunds the
+// excess); input.amount is the pre-slippage estimate. The value must
+// cover the estimate but never exceed the slippage-capped maximum.
+
+test('buildSwapPlan accepts the live value (value == maximumAmount, hex)', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => ({
+      quoteId: 'q-live',
+      routing: 'CLASSIC',
+      amountIn: '106024921700441',
+      amountOut: '5000000',
+      maximumAmountIn: '106555046308943',
+      tokenIn: '0x0000000000000000000000000000000000000000',
+      tokenOut: USDC_ADDRESS,
+      chainId: 11155111,
+      swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '0x60e947af2c4f' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, true);
+});
+
+test('buildSwapPlan refuses a swap value below the quoted input', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      maximumAmountIn: '2100000000000000',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '1000000000000000' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_LOW');
+});
+
+test('buildSwapPlan refuses a swap value above the quoted maximum input', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      maximumAmountIn: '1900000000000000',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '2000000000000000' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_HIGH');
+});
+
+test('buildSwapPlan refuses a swap value that differs from the quoted input when no maximum is given', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '1000000000000000' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_MISMATCH');
+});
+
+// --- P1: Rule 0 fails closed when an identity field is absent ---
+
+test('buildSwapPlan refuses a quote with no tokenIn', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ tokenIn: undefined }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_MISSING_TOKEN_IN');
+});
+
+test('buildSwapPlan refuses a quote with no tokenOut', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ tokenOut: undefined }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_MISSING_TOKEN_OUT');
+});
+
+test('buildSwapPlan refuses a quote with no chainId', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ chainId: undefined }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_MISSING_CHAIN');
+});
+
+test('buildSwapPlan refuses a quote with no swapper', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({ swapper: undefined }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_MISSING_SWAPPER');
 });
 
 test('buildSwapPlan reports a failed quote instead of crashing', async () => {

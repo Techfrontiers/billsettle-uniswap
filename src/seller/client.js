@@ -35,7 +35,9 @@ export async function fetchOffer(sellerUrl, order, variant = 'good') {
 // swapping or paying; it never pays on the seller's word alone.
 export async function fetchPaymentRequirements(purchase) {
   const sellerUrl = sellerUrlFor(purchase.sellerId);
-  const { status, data } = await post(`${sellerUrl}/pay`, { priceUsdc: purchase.priceUsdc });
+  // The purchaseId is the seller-issued one from /offer: /pay reads the
+  // price from the seller's stored offer, never from a price we send.
+  const { status, data } = await post(`${sellerUrl}/pay`, { purchaseId: purchase.id });
   if (status !== 402 || !Array.isArray(data.accepts)) {
     throw new Error(`seller ${sellerUrl} /pay failed (${status}): ${JSON.stringify(data).slice(0, 200)}`);
   }
@@ -76,14 +78,15 @@ export function verifyAccepts(accepts, { priceUsdc, sellerWallet }) {
 }
 
 // Verify delivery: ask the seller to settle (it verifies the payment
-// on-chain) and release the goods. Returns { ok, goods } or { ok:false, detail }.
+// on-chain against its own stored offer price) and release the goods.
+// The price and goods come from the seller's offer — this request sends
+// no priceUsdc and no goodsType, so there is nothing for a buyer to lie
+// about. Returns { ok, goods } or { ok:false, detail }.
 export async function fetchDelivery(purchase, paymentTxHash) {
   const sellerUrl = sellerUrlFor(purchase.sellerId);
   const { status, data } = await post(`${sellerUrl}/settle`, {
     purchaseId: purchase.id,
     paymentTxHash,
-    priceUsdc: purchase.priceUsdc,
-    goodsType: purchase.goodsType,
   });
   if (status !== 200 || !data.ok) {
     return { ok: false, detail: data.detail || `settle failed (${status})` };

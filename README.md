@@ -27,18 +27,22 @@ with **zero transactions**.
 | Seller payment requirements (x402-style 402) | `src/seller/client.js` | `fetchPaymentRequirements()`, `verifyAccepts()` |
 | Seller settlement verification | `src/seller/verify.js` | `verifyPaymentOnChain()` |
 
-Flow: `fetchOffer()` → Policy Engine (APPROVE) → `fetchPaymentRequirements()`
-(the seller's HTTP 402 `accepts`) → `verifyAccepts()` (network, asset,
-amount, payTo must match the offer + allowlist) → `getQuote()` (EXACT_OUTPUT,
-AMM-only `protocols: ["V2","V3","V4"]`) → `buildSwapPlan()` validates the
-quote (native ETH in, USDC out, Sepolia, agent as swapper, delivers ≥ price,
-routing CLASSIC, destination is the Universal Router, agent can fund it) →
-Signing Service authorizes + sends the swap tx (gas estimated on-chain,
-fail-closed) → `verifySwap()` checks the receipt *and* the agent's USDC
-balance gain → Signing Service authorizes + sends the USDC payment →
-payment receipt + seller balance verified → seller releases the goods after
-verifying the payment on-chain (`/settle`: sender, token, recipient, amount,
-no replay) → the goods are the seller's own offer.
+Flow: `fetchOffer()` (the seller creates the offer server-side and issues
+a purchaseId) → Policy Engine (APPROVE) → `fetchPaymentRequirements()`
+(the seller's HTTP 402 `accepts`, priced from its stored offer) →
+`verifyAccepts()` (network, asset, amount, payTo must match the offer +
+allowlist) → `getQuote()` (EXACT_OUTPUT, AMM-only `protocols: ["V2","V3","V4"]`)
+→ `buildSwapPlan()` validates the quote (identity fields present and exact:
+native ETH in, USDC out, Sepolia, agent as swapper; delivers ≥ price; swap
+value within [input, maximum]; routing CLASSIC, destination is the Universal
+Router, agent can fund it) → Signing Service authorizes + sends the swap tx
+(gas estimated on-chain, fail-closed) → `verifySwap()` checks the receipt
+*and* the agent's USDC balance gain → Signing Service authorizes + sends the
+USDC payment → payment receipt + seller balance verified → seller releases
+the goods after verifying the payment on-chain against its STORED offer
+price (`/settle`: sender, token, recipient, stored amount, purchaseId bound
+to the offer, tx hash claimed atomically, no replay) → the goods are the
+seller's own offer.
 
 Key facts: Sepolia chainId `11155111`; USDC
 `0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238` (6 decimals, Circle
@@ -51,7 +55,9 @@ private key in `.secrets/agent-key`, mode 600, never in git).
 
 The seller serves HTTP 402 Payment Required with `accepts` (scheme `exact`,
 network `eip155:11155111`, asset USDC, amount, payTo) and the buyer verifies
-those terms against the offer + allowlist before swapping. This is
+those terms against the offer + allowlist before swapping. `/pay` takes the
+seller-issued purchaseId and prices the accepts from the seller's stored
+offer — the buyer sends no price to it. This is
 **x402-style, not the full x402 protocol**: there is no x402 facilitator,
 no EIP-3009 signature and no x402 SDK in the path — the buyer verifies the
 seller's terms directly. A seller that asks for a different network, asset,
@@ -80,9 +86,12 @@ verified on-chain:
 - S2/S3 blocked with zero transactions. Agent nonce 3 (failed swap + swap + payment — no extra transactions). Balances after: agent ETH ~0.0499, agent USDC 0 (5 in, 5 out), DataHub USDC 5.
 
 The review fixes after d7a1bd1 (quote identity checks, x402 accepts
-verification, seller settlement hardening, gas fail-closed) are verified by
-tests only — the live demo has NOT been re-run against them. A live re-run
-is recommended before submission.
+verification, seller settlement hardening, gas fail-closed, seller price
+integrity — the seller's stored offer price, atomic settle claims, offer
+expiry — and the swap-value check) are verified by tests only — the live
+demo has NOT been re-run against them. The live evidence above is from
+d7a1bd1 and is not presented as a result of the later commits. A live
+re-run is recommended before submission.
 
 ## Gas estimation fix (commit d7a1bd1)
 
@@ -106,7 +115,7 @@ quoted limit, which the incident proved can be too low.
 
 ```bash
 npm install
-npm test            # 84 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-verify, x402)
+npm test            # 109 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
 npm run start:mock  # the three scenarios, mocked (no key, no money)
 ```
 
@@ -142,11 +151,12 @@ src/
   chain/evm.js         Sepolia RPC, ERC20, receipts, gas-limit resolution
   signing/             separate-process key holder (HMAC auth, one-time)
   seller/              allowlist, mock sellers, seller endpoint + client,
-                       payment verification (verify.js), x402 accepts
+                       server-side offer store (offers.js), payment
+                       verification (verify.js), x402 accepts
   audit/log.js         decision log (JSONL)
-test/                  84 tests (policy, loop, signing, scenarios, uniswap,
-                       chain, signing-server, seller-endpoint, seller-verify,
-                       x402)
+test/                  109 tests (policy, loop, signing, scenarios, uniswap,
+                       chain, signing-server, seller-endpoint, seller-offers,
+                       seller-verify, x402)
 FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
 ```
 
@@ -164,15 +174,23 @@ FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
   payTo) against the offer + allowlist before swapping. A seller that
   asks for different payment terms is refused with zero transactions.
 - The swap is refused unless the quote is for the exact swap asked for
-  (native ETH in, USDC out, Sepolia, agent as swapper), delivers ≥ the
-  price, routes CLASSIC (AMM), points at the Universal Router, and the
-  agent can fund it + a gas reserve. A receipt with no USDC gain is a
-  failed swap.
+  (native ETH in, USDC out, Sepolia, agent as swapper — all four must be
+  present in the raw API response, nothing is filled from the request),
+  delivers ≥ the price, its tx value is within [input, maximum] (the live
+  API sets value == maximumAmount), routes CLASSIC (AMM), points at the
+  Universal Router, and the agent can fund it + a gas reserve. A receipt
+  with no USDC gain is a failed swap.
 - The swap's gas is estimated on-chain before sending (max of quote and
   estimate + 20% buffer). If estimation is unavailable the send is
   refused — there is no fallback to the quoted limit.
 - The seller settles a payment only when the on-chain USDC Transfer is
-  from the authorized buyer wallet, to this seller, for exactly the
-  expected amount, and the tx hash has not settled a purchase before
-  (replay refused). The goods released are the seller's own offer, never
-  the goodsType the buyer claims in the request.
+  from the authorized buyer wallet, to this seller, for exactly the price
+  in the seller's OWN stored offer — the buyer never sets the price: the
+  offer is created server-side with a seller-issued purchaseId, /pay
+  prices from the stored offer, and /settle ignores any priceUsdc or
+  goodsType in the request. The purchaseId is bound to that offer (price,
+  goods, payment state) and the offer expires after 15 minutes. The tx
+  hash is claimed atomically before verification, so concurrent settles
+  with the same hash can succeed at most once, and a hash that already
+  settled a purchase is refused (replay refused). The goods released are
+  the seller's own offer, never the goodsType the buyer claims.

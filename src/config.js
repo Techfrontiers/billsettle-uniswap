@@ -72,6 +72,11 @@ export const SELLER_QUICKDATA_PORT = 28183;
 export const SELLER_QUICKDATA_URL =
   process.env.BILLSETTLE_UNISWAP_SELLER_QUICKDATA_URL || 'http://127.0.0.1:28183';
 
+// Seller offer TTL: how long a seller-issued offer stays payable and
+// settleable (15 minutes by default). Overridable by env — the tests use
+// a short TTL to prove an expired offer is refused.
+export const OFFER_TTL_MS = Number(process.env.BILLSETTLE_UNISWAP_OFFER_TTL_MS || 15 * 60 * 1000);
+
 // Secrets live outside git, under the repo. The agent key file was generated
 // on the box (fresh testnet-only keypair); the Uniswap API key file is placed
 // by the owner by hand (never in chat, never in git). The HMAC secret is

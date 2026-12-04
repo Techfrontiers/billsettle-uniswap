@@ -57,6 +57,15 @@ the real build and the real live test on Sepolia.
   on-chain before sending and add a 20% buffer. A `gasLimit` that already
   includes a safety margin (or a documented note that integrators must
   re-estimate) would have saved a failed transaction.
+- **The swap value's meaning is undocumented.** For an EXACT_OUTPUT quote
+  the live `swapTransaction.value` equals `quote.input.maximumAmount`
+  (amount * (1 + slippage)), not `quote.input.amount` — the router
+  receives the max input and refunds the excess. I had to discover this
+  from a live response (the failed swap's value was exactly
+  `maximumAmount`, 106555046308943 wei, and the successful re-run
+  confirmed it). A one-line note in the docs — which input amount the
+  value corresponds to — would let integrators validate the transaction
+  before signing instead of guessing.
 - **Testnet pool prices are far from mainnet.** The Sepolia WETH/USDC
   pool quoted 0.000106 ETH for 5 USDC (an implied ~$47k/ETH). That is a
   testnet artifact, not a bug — but it means a demo that assumes a

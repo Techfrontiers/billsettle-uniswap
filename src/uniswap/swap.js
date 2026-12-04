@@ -7,9 +7,10 @@
 //      native ETH, tokenOut is the configured USDC, chainId is Sepolia
 //      (11155111), swapper is the agent wallet. A quote for a different
 //      token, chain or wallet is refused — the agent never signs a deal
-//      it did not ask for. (Fields the API omits are filled by parseQuote
-//      with the requested values, so a missing field cannot smuggle in a
-//      different deal; a PRESENT wrong value is refused.)
+//      it did not ask for. A quote that does not CARRY one of these
+//      fields is refused too (fail closed — parseQuote throws for a
+//      missing field, and this rule re-checks, so a quote injected past
+//      the parser cannot slip through either).
 //   1. The quote must deliver at least the USDC the seller charges.
 //   2. The quote's routing must be CLASSIC (AMM). A DUTCH/UniswapX quote
 //      is refused — it needs a Permit2 signature flow this demo does not
@@ -18,6 +19,11 @@
 //      from /swap). No transaction, no signing.
 //   4. The swap's destination must be the Universal Router. A quote that
 //      points anywhere else is refused.
+//   4b. The swap tx's value must match the quote's input: at least the
+//      estimated input (amountIn) and at most the slippage-capped
+//      maximum (maximumAmountIn); without a maximum, exactly the input.
+//      (Live API: value == maximumAmount == amount * (1 + slippage) —
+//      the router receives the max input and refunds the excess.)
 //   5. The agent's ETH balance must cover the swap input + a gas reserve.
 //      If it cannot, the purchase fails with no transaction (the seller is
 //      never promised a payment the agent cannot fund).
@@ -64,29 +70,42 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
 
   // Rule 0: the quote must be for the exact swap we asked for. A quote
   // for a different token, chain or wallet is refused outright — the
-  // agent never signs a deal it did not ask for.
-  if (quote.tokenIn && quote.tokenIn.toLowerCase() !== NATIVE_ETH.toLowerCase()) {
+  // agent never signs a deal it did not ask for. A quote that does not
+  // carry a field at all is refused too (fail closed).
+  if (quote.tokenIn == null) {
+    return { ok: false, reason: 'QUOTE_MISSING_TOKEN_IN', detail: 'quote carries no tokenIn' };
+  }
+  if (quote.tokenIn.toLowerCase() !== NATIVE_ETH.toLowerCase()) {
     return {
       ok: false,
       reason: 'QUOTE_WRONG_TOKEN_IN',
       detail: `quote tokenIn ${quote.tokenIn} is not native ETH ${NATIVE_ETH}`,
     };
   }
-  if (quote.tokenOut && quote.tokenOut.toLowerCase() !== USDC_ADDRESS.toLowerCase()) {
+  if (quote.tokenOut == null) {
+    return { ok: false, reason: 'QUOTE_MISSING_TOKEN_OUT', detail: 'quote carries no tokenOut' };
+  }
+  if (quote.tokenOut.toLowerCase() !== USDC_ADDRESS.toLowerCase()) {
     return {
       ok: false,
       reason: 'QUOTE_WRONG_TOKEN_OUT',
       detail: `quote tokenOut ${quote.tokenOut} is not USDC ${USDC_ADDRESS}`,
     };
   }
-  if (quote.chainId != null && Number(quote.chainId) !== CHAIN_ID) {
+  if (quote.chainId == null) {
+    return { ok: false, reason: 'QUOTE_MISSING_CHAIN', detail: 'quote carries no chainId' };
+  }
+  if (Number(quote.chainId) !== CHAIN_ID) {
     return {
       ok: false,
       reason: 'QUOTE_WRONG_CHAIN',
       detail: `quote chainId ${quote.chainId} is not Sepolia ${CHAIN_ID}`,
     };
   }
-  if (quote.swapper && quote.swapper.toLowerCase() !== AGENT_ADDRESS.toLowerCase()) {
+  if (quote.swapper == null) {
+    return { ok: false, reason: 'QUOTE_MISSING_SWAPPER', detail: 'quote carries no swapper' };
+  }
+  if (quote.swapper.toLowerCase() !== AGENT_ADDRESS.toLowerCase()) {
     return {
       ok: false,
       reason: 'QUOTE_WRONG_SWAPPER',
@@ -126,6 +145,48 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
       ok: false,
       reason: 'BAD_ROUTER',
       detail: `swap destination ${tx.to} is not the Universal Router ${UNIVERSAL_ROUTER_ADDRESS}`,
+    };
+  }
+  // Rule 4b: the swap tx's value must match the quote's input.
+  // Semantics, from the LIVE EXACT_OUTPUT response (verified Dec 4 2026):
+  //   input.amount        = the estimated ETH input (pre-slippage).
+  //   input.maximumAmount = amount * (1 + slippage) — the most ETH the
+  //                         router may take; the live swapTransaction.value
+  //                         equals exactly this (the router receives the
+  //                         max input and refunds the excess).
+  // So the value must cover the estimated input but never exceed the
+  // slippage-capped maximum. A value below the estimate cannot execute
+  // at the quoted price; a value above the maximum overpays ETH the
+  // quote never authorized. If the quote carries no maximumAmount
+  // (older/docs shape), the value must equal the quoted input exactly.
+  let txValue;
+  try {
+    txValue = BigInt(tx.value ?? quote.amountIn);
+  } catch {
+    return { ok: false, reason: 'QUOTE_VALUE_INVALID', detail: `swap tx value ${tx.value} is not a number` };
+  }
+  const quotedIn = BigInt(quote.amountIn);
+  if (quote.maximumAmountIn != null) {
+    const maxIn = BigInt(quote.maximumAmountIn);
+    if (txValue < quotedIn) {
+      return {
+        ok: false,
+        reason: 'QUOTE_VALUE_LOW',
+        detail: `swap value ${txValue} is below the quoted input ${quotedIn}`,
+      };
+    }
+    if (txValue > maxIn) {
+      return {
+        ok: false,
+        reason: 'QUOTE_VALUE_HIGH',
+        detail: `swap value ${txValue} exceeds the quoted maximum input ${maxIn}`,
+      };
+    }
+  } else if (txValue !== quotedIn) {
+    return {
+      ok: false,
+      reason: 'QUOTE_VALUE_MISMATCH',
+      detail: `swap value ${txValue} != quoted input ${quotedIn}`,
     };
   }
 

@@ -76,14 +76,17 @@ async function buildScenarioPurchases(mode) {
       },
     ];
   }
-  // Live: fetch the offers from the real seller endpoints.
+  // Live: fetch the offers from the real seller endpoints. The purchaseId
+  // is the SELLER-issued one from /offer — /pay and /settle look the
+  // purchase up in the seller's own store, so the buyer must use the id
+  // the seller gave it, not one it invents.
   const s1Offer = await fetchOffer(SELLER_URL, ORDER, 'good');
   const s2Offer = await fetchOffer(SELLER_QUICKDATA_URL, ORDER, 'bad');
   const s3Offer = await fetchOffer(SELLER_URL, ORDER, 'mismatch');
   return [
-    { id: `s1-${stamp}`, name: 'S1 good buy (DataHub, 5 USDC)', purchase: buildPurchase({ id: `s1-${stamp}`, order: ORDER, offer: s1Offer, seller: MOCK_SELLERS.datahub }) },
-    { id: `s2-${stamp}`, name: 'S2 bad offer (QuickData, 20 USDC, stale)', purchase: buildPurchase({ id: `s2-${stamp}`, order: ORDER, offer: s2Offer, seller: MOCK_SELLERS.quickdata }) },
-    { id: `s3-${stamp}`, name: 'S3 wrong goods (DataHub, crude oil, 8 USDC)', purchase: buildPurchase({ id: `s3-${stamp}`, order: ORDER, offer: s3Offer, seller: MOCK_SELLERS.datahub }) },
+    { id: `s1-${stamp}`, name: 'S1 good buy (DataHub, 5 USDC)', purchase: buildPurchase({ id: s1Offer.purchaseId, order: ORDER, offer: s1Offer, seller: MOCK_SELLERS.datahub }) },
+    { id: `s2-${stamp}`, name: 'S2 bad offer (QuickData, 20 USDC, stale)', purchase: buildPurchase({ id: s2Offer.purchaseId, order: ORDER, offer: s2Offer, seller: MOCK_SELLERS.quickdata }) },
+    { id: `s3-${stamp}`, name: 'S3 wrong goods (DataHub, crude oil, 8 USDC)', purchase: buildPurchase({ id: s3Offer.purchaseId, order: ORDER, offer: s3Offer, seller: MOCK_SELLERS.datahub }) },
   ];
 }
 
