@@ -25,6 +25,45 @@ function goodQuote(overrides = {}) {
 
 const richBalance = async () => 1.0; // 1 ETH — enough for any demo swap
 
+test('parseQuote reads the LIVE shape (verified Dec 4 2026, Sepolia)', () => {
+  // The exact shape the live /quote endpoint returned for 5 USDC out:
+  // routing + swapTransaction at the top level, amounts in quote.input /
+  // quote.output. This is the shape that matters — the docs' flatter shape
+  // is only a fallback.
+  const live = {
+    requestId: 'r1',
+    routing: 'CLASSIC',
+    isTokenApprovalApplicable: false,
+    swapTransaction: {
+      to: '0x7E4f6c5e954Da5c61B3423D81E2277431Ac043f3',
+      value: '0x60e947af2c4f',
+      data: '0x1234',
+      gasLimit: '384697',
+    },
+    swapGasFee: '216870439586',
+    quote: {
+      quoteId: '01a23f9a-bf16-8000-aa23-741549270100',
+      chainId: 11155111,
+      swapper: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+      tradeType: 'EXACT_OUTPUT',
+      input: { amount: '106024921700441', token: '0x0000000000000000000000000000000000000000', maximumAmount: '106555046308943' },
+      output: { amount: '5000000', token: '0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238', recipient: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878', minimumAmount: '5000000' },
+      slippage: 0.5,
+      gasFeeUSD: '0.006042035182076899',
+      routeString: '[v3] 100.00% = [0.01%] 0xFeEd501c2B21D315F04946F85fC6416B640240b5',
+      blockNumber: 12267709,
+    },
+  };
+  const q = parseQuote(live);
+  assert.equal(q.quoteId, '01a23f9a-bf16-8000-aa23-741549270100');
+  assert.equal(q.routing, 'CLASSIC');
+  assert.equal(q.amountIn, '106024921700441');
+  assert.equal(q.amountOut, '5000000');
+  assert.equal(q.tokenOut.toLowerCase(), '0x1c7d4b196cb0c7b01d743fbc6116a902379c7238');
+  assert.ok(q.swapTransaction);
+  assert.equal(q.swapTransaction.to.toLowerCase(), '0x7e4f6c5e954da5c61b3423d81e2277431ac043f3');
+});
+
 test('parseQuote reads the documented shape', () => {
   const q = parseQuote({ quote: { quoteId: 'q1', routing: 'CLASSIC', amountIn: '2000000000000000', amountOut: '5000000', swapTransaction: { to: '0xabc', data: '0x1' } } });
   assert.equal(q.quoteId, 'q1');

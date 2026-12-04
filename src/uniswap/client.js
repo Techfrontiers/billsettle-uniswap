@@ -146,28 +146,36 @@ export async function getQuote({
 }
 
 // Pull the quote out of the response, tolerating the shapes the API has
-// returned in practice. Throws when the response has no usable quote.
+// returned in practice. The LIVE shape (verified Dec 4 2026, Sepolia) is:
+//   top level: { routing: "CLASSIC", swapTransaction, swapGasFee, quote }
+//   quote: { quoteId, input: { amount, token, maximumAmount },
+//            output: { amount, token, recipient, minimumAmount }, ... }
+// The docs show a flatter shape (quote.amountIn / quote.amountOut); both
+// are handled. Throws when the response has no usable quote.
 export function parseQuote(data, expected = {}) {
   const q = data?.quote ?? data;
   if (!q || typeof q !== 'object') {
     throw new Error(`Uniswap /quote returned no quote object: ${JSON.stringify(data).slice(0, 300)}`);
   }
-  const amountIn = q.amountIn ?? q.inputAmount;
-  const amountOut = q.amountOut ?? q.outputAmount;
+  // Amounts live in quote.input / quote.output on the live API; the docs
+  // show them flat as amountIn / amountOut.
+  const amountIn = q.input?.amount ?? q.amountIn ?? q.inputAmount;
+  const amountOut = q.output?.amount ?? q.amountOut ?? q.outputAmount;
   if (amountIn == null || amountOut == null) {
     throw new Error(`Uniswap /quote missing amounts: ${JSON.stringify(q).slice(0, 300)}`);
   }
-  const swapTransaction = q.swapTransaction ?? data.swapTransaction ?? null;
+  // routing + swapTransaction live at the TOP level on the live API.
+  const swapTransaction = data.swapTransaction ?? q.swapTransaction ?? null;
   return {
     quoteId: q.quoteId ?? q.id ?? null,
-    routing: q.routing ?? q.routeType ?? 'unknown',
+    routing: data.routing ?? q.routing ?? q.routeType ?? 'unknown',
     amountIn: String(amountIn),
     amountOut: String(amountOut),
-    tokenIn: q.tokenIn ?? expected.tokenIn,
-    tokenOut: q.tokenOut ?? expected.tokenOut,
+    tokenIn: q.input?.token ?? q.tokenIn ?? expected.tokenIn,
+    tokenOut: q.output?.token ?? q.tokenOut ?? expected.tokenOut,
     chainId: q.chainId ?? CHAIN_ID,
     swapper: q.swapper ?? AGENT_ADDRESS,
-    gasFee: q.gasFee ?? q.gasFeeUsd ?? null,
+    gasFee: q.gasFeeUSD ?? q.gasFee ?? data.swapGasFee ?? null,
     swapTransaction,
     raw: data,
   };
