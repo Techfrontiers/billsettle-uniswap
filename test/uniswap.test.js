@@ -417,12 +417,35 @@ test('verifySwap refuses a failed receipt', async () => {
 });
 
 test('verifySwap refuses a receipt with no USDC gain', async () => {
+  let reads = 0;
   const result = await verifySwap(
     { hash: '0xabc', status: 1 },
-    { beforeUsdc: 0, amountOutUsdc: 5, getTokenBalanceFn: async () => 0 },
+    { beforeUsdc: 0, amountOutUsdc: 5, getTokenBalanceFn: async () => { reads++; return 0; }, pollAttempts: 3, pollDelayMs: 0 },
   );
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'SWAP_SHORT');
+  assert.equal(reads, 3, 'must poll a bounded number of times, then give up');
+});
+
+// --- verifySwap balance poll: the Dec 4 2026 15:2x S1 stale read ----------
+// The S1 swap tx 0x6944bdfe... succeeded (status 1, block 12268384, 5 USDC
+// to the agent) but verifySwap read the balance from a stale RPC node and
+// reported SWAP_SHORT with gained 0.000000. The balance read must be
+// polled until the gain is visible; a genuine shortfall still fails
+// closed after the attempts are exhausted.
+test('verifySwap accepts when the balance is stale on first reads then appears', async () => {
+  let reads = 0;
+  const result = await verifySwap(
+    { hash: '0xabc', status: 1 },
+    {
+      beforeUsdc: 5, amountOutUsdc: 5,
+      getTokenBalanceFn: async () => { reads++; return reads <= 2 ? 5 : 10; }, // stale node: first 2 reads see the pre-swap balance
+      pollDelayMs: 0,
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.gainedUsdc, 5);
+  assert.equal(reads, 3, 'must retry until the gain is visible');
 });
 
 test('USDC unit conversion round-trips', () => {

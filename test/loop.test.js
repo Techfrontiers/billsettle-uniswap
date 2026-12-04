@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runPurchase, mockDeps } from '../src/agent/loop.js';
+import { runPurchase, mockDeps, verifyPayment } from '../src/agent/loop.js';
 import { buildPurchase, MOCK_SELLERS } from '../src/seller/mock.js';
 
 const ORDER = { goodsType: 'gold-price-report', maxPriceUsdc: 10 };
@@ -78,4 +78,39 @@ test('a duplicate purchase is blocked', async () => {
   const result = await runPurchase(purchase, { mode: 'mock', context: ctx });
   assert.equal(result.outcome, 'blocked');
   assert.ok(result.decision.reasons.includes('DUPLICATE'));
+});
+
+// --- verifyPayment balance poll (same stale-read class as verifySwap) -----
+// The seller's USDC balance read after a payment receipt can hit a stale
+// RPC node that has not yet seen the payment block. Poll until the gain
+// is visible; a genuine shortfall still fails closed after the attempts
+// are exhausted.
+test('verifyPayment accepts when the balance is stale on first reads then appears', async () => {
+  let reads = 0;
+  const result = await verifyPayment(
+    { hash: '0xpay', status: 1 },
+    {
+      beforeUsdc: 5, amountUsdc: 5, sellerWallet: '0xFd79634AF791054B86D30eB86c6e5DE03cE08048',
+      getTokenBalanceFn: async () => { reads++; return reads <= 2 ? 5 : 10; }, // stale node: first 2 reads see the pre-payment balance
+      pollDelayMs: 0,
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.gainedUsdc, 5);
+  assert.equal(reads, 3, 'must retry until the gain is visible');
+});
+
+test('verifyPayment refuses when the gain never appears (bounded poll, fail closed)', async () => {
+  let reads = 0;
+  const result = await verifyPayment(
+    { hash: '0xpay', status: 1 },
+    {
+      beforeUsdc: 5, amountUsdc: 5, sellerWallet: '0xFd79634AF791054B86D30eB86c6e5DE03cE08048',
+      getTokenBalanceFn: async () => { reads++; return 5; },
+      pollAttempts: 3, pollDelayMs: 0,
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'PAYMENT_SHORT');
+  assert.equal(reads, 3, 'must poll a bounded number of times, then give up');
 });

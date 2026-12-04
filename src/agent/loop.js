@@ -36,25 +36,42 @@ import { appendDecision } from '../audit/log.js';
 
 // Verify the payment receipt + the seller's USDC balance gain. The receipt
 // alone is not enough: status 1 with no USDC arriving is a failed delivery.
-export async function verifyPayment(receipt, { beforeUsdc, amountUsdc, sellerWallet, getTokenBalanceFn = getTokenBalance }) {
+//
+// The balance read is polled, because it can hit a stale RPC node that
+// has not yet seen the payment block — the same class of failure as the
+// Dec 4 2026 verifySwap stale read (swap tx 0x6944bdfe... succeeded but
+// the balance check read a pre-swap balance and reported SWAP_SHORT
+// with gained 0.000000). Poll until the gain is visible or the attempts
+// are exhausted; if the gain never appears, fail closed (PAYMENT_SHORT)
+// as before. The delay is injectable so tests run at 0ms.
+export const PAYMENT_BALANCE_POLL_ATTEMPTS = 8; // total reads (1 + 7 retries)
+export const PAYMENT_BALANCE_POLL_DELAY_MS = 2000; // 2s between reads (<=14s total wait)
+
+export async function verifyPayment(receipt, { beforeUsdc, amountUsdc, sellerWallet, getTokenBalanceFn = getTokenBalance, pollAttempts = PAYMENT_BALANCE_POLL_ATTEMPTS, pollDelayMs = PAYMENT_BALANCE_POLL_DELAY_MS }) {
   if (!receipt || receipt.status !== 1) {
     return { ok: false, reason: 'PAYMENT_TX_FAILED', detail: `receipt status ${receipt?.status}` };
   }
   let afterUsdc;
-  try {
-    afterUsdc = await getTokenBalanceFn(USDC_ADDRESS, sellerWallet);
-  } catch (err) {
-    return { ok: false, reason: 'BALANCE_CHECK_FAILED', detail: err.message };
+  let gained = 0;
+  for (let attempt = 1; attempt <= pollAttempts; attempt++) {
+    try {
+      afterUsdc = await getTokenBalanceFn(USDC_ADDRESS, sellerWallet);
+    } catch (err) {
+      return { ok: false, reason: 'BALANCE_CHECK_FAILED', detail: err.message };
+    }
+    gained = afterUsdc - beforeUsdc;
+    if (Math.abs(gained - amountUsdc) <= 1e-6) {
+      return { ok: true, txHash: receipt.hash, gainedUsdc: gained, afterUsdc };
+    }
+    if (attempt < pollAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+    }
   }
-  const gained = afterUsdc - beforeUsdc;
-  if (Math.abs(gained - amountUsdc) > 1e-6) {
-    return {
-      ok: false,
-      reason: 'PAYMENT_SHORT',
-      detail: `seller USDC gained ${gained.toFixed(6)}, expected exactly ${amountUsdc}`,
-    };
-  }
-  return { ok: true, txHash: receipt.hash, gainedUsdc: gained, afterUsdc };
+  return {
+    ok: false,
+    reason: 'PAYMENT_SHORT',
+    detail: `seller USDC gained ${gained.toFixed(6)}, expected exactly ${amountUsdc}`,
+  };
 }
 
 // Mock implementations for the live-only pieces (no key, no network, no

@@ -251,23 +251,42 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
 // Rule 6: after the swap receipt, the agent's USDC balance must have grown
 // by at least the purchased amount. beforeUsdc is the balance read before
 // the swap was sent (in USDC, not smallest units).
-export async function verifySwap(receipt, { beforeUsdc, amountOutUsdc, getTokenBalanceFn = getTokenBalance }) {
+//
+// The balance read is polled, because it can hit a stale RPC node that
+// has not yet seen the swap block (Dec 4 2026: the S1 swap tx
+// 0x6944bdfe... succeeded, status 1, block 12268384, 5 USDC to the
+// agent — but verifySwap read the balance from a node that still showed
+// the pre-swap balance, so it reported SWAP_SHORT with gained 0.000000
+// and the purchase failed even though the swap had delivered the USDC).
+// Poll until the gain is visible or the attempts are exhausted; if the
+// gain never appears, fail closed (SWAP_SHORT) as before. The delay is
+// injectable so tests run at 0ms.
+export const SWAP_BALANCE_POLL_ATTEMPTS = 8; // total reads (1 + 7 retries)
+export const SWAP_BALANCE_POLL_DELAY_MS = 2000; // 2s between reads (<=14s total wait)
+
+export async function verifySwap(receipt, { beforeUsdc, amountOutUsdc, getTokenBalanceFn = getTokenBalance, pollAttempts = SWAP_BALANCE_POLL_ATTEMPTS, pollDelayMs = SWAP_BALANCE_POLL_DELAY_MS }) {
   if (!receipt || receipt.status !== 1) {
     return { ok: false, reason: 'SWAP_TX_FAILED', detail: `receipt status ${receipt?.status}` };
   }
   let afterUsdc;
-  try {
-    afterUsdc = await getTokenBalanceFn(USDC_ADDRESS, AGENT_ADDRESS);
-  } catch (err) {
-    return { ok: false, reason: 'BALANCE_CHECK_FAILED', detail: err.message };
+  let gained = 0;
+  for (let attempt = 1; attempt <= pollAttempts; attempt++) {
+    try {
+      afterUsdc = await getTokenBalanceFn(USDC_ADDRESS, AGENT_ADDRESS);
+    } catch (err) {
+      return { ok: false, reason: 'BALANCE_CHECK_FAILED', detail: err.message };
+    }
+    gained = afterUsdc - beforeUsdc;
+    if (gained + 1e-9 >= amountOutUsdc) {
+      return { ok: true, txHash: receipt.hash, gainedUsdc: gained, afterUsdc };
+    }
+    if (attempt < pollAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+    }
   }
-  const gained = afterUsdc - beforeUsdc;
-  if (gained + 1e-9 < amountOutUsdc) {
-    return {
-      ok: false,
-      reason: 'SWAP_SHORT',
-      detail: `USDC gained ${gained.toFixed(6)}, expected at least ${amountOutUsdc}`,
-    };
-  }
-  return { ok: true, txHash: receipt.hash, gainedUsdc: gained, afterUsdc };
+  return {
+    ok: false,
+    reason: 'SWAP_SHORT',
+    detail: `USDC gained ${gained.toFixed(6)}, expected at least ${amountOutUsdc}`,
+  };
 }

@@ -117,11 +117,19 @@ swap block and reverted with "transfer amount exceeds balance" even
 though the 5 USDC was already there. If every attempt fails, the send
 is still refused — fail-closed is preserved.
 
+The same stale read can hit the balance checks after a receipt: on the
+same day the S1 swap tx 0x6944bdfe... succeeded (status 1, block
+12268384, 5 USDC to the agent) but verifySwap read the balance from a
+stale node and reported SWAP_SHORT with gained 0.000000. So verifySwap
+and verifyPayment poll the balance (8 reads, 2s apart, up to ~14s)
+until the gain is visible; a genuine shortfall still fails closed
+after the attempts are exhausted.
+
 ## How to run
 
 ```bash
 npm install
-npm test            # 117 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
+npm test            # 120 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
 npm run start:mock  # the three scenarios, mocked (no key, no money)
 ```
 
@@ -143,8 +151,8 @@ decision is logged to `data/decisions.jsonl`.
 
 Note: after pulling a new commit, restart the signer + seller processes
 so they run the new code (they load it at startup). The live demo has not
-been re-run against the post-d7a1bd1 review fixes (incl. the Dec 4 14:18
-stale-RPC estimation retry).
+been re-run against the post-d7a1bd1 review fixes (incl. the Dec 4
+stale-RPC estimation retry and the balance-poll fix).
 
 ## Repo layout
 
@@ -161,7 +169,7 @@ src/
                        server-side offer store (offers.js), payment
                        verification (verify.js), x402 accepts
   audit/log.js         decision log (JSONL)
-test/                  117 tests (policy, loop, signing, scenarios, uniswap,
+test/                  120 tests (policy, loop, signing, scenarios, uniswap,
                        chain, signing-server, seller-endpoint, seller-offers,
                        seller-verify, x402)
 FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
