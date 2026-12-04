@@ -262,6 +262,84 @@ test('buildSwapPlan refuses a swap value that differs from the quoted input when
   assert.equal(result.reason, 'QUOTE_VALUE_MISMATCH');
 });
 
+// --- P1: balance preflight uses the ACTUAL tx value, not amountIn ---
+// For EXACT_OUTPUT the tx value is the slippage-capped maximum
+// (maximumAmountIn), which exceeds the estimated input (amountIn). A
+// balance that covers amountIn + gas but not the tx value + gas must
+// be refused - the router receives txValue, so that is what the agent
+// must hold. A missing tx value is refused (fail closed); amountIn is
+// never substituted for it.
+
+test('buildSwapPlan refuses a balance that covers amountIn + gas but not the tx value + gas', async () => {
+  // amountIn 0.001 ETH, tx value (== maximum) 0.002 ETH, reserve 0.002.
+  // Balance 0.0035 covers amountIn + gas (0.003) but not the tx value
+  // + gas (0.004) - the old amountIn-based check would have approved it.
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      amountIn: '1000000000000000',
+      maximumAmountIn: '2000000000000000',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '2000000000000000' },
+    }),
+    getEthBalanceFn: async () => 0.0035,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'INSUFFICIENT_ETH');
+});
+
+test('buildSwapPlan passes a balance that covers the tx value + gas', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      amountIn: '1000000000000000',
+      maximumAmountIn: '2000000000000000',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '2000000000000000' },
+    }),
+    getEthBalanceFn: async () => 0.005,
+  });
+  assert.equal(result.ok, true);
+  // The plan carries the validated tx value, not the estimated input.
+  assert.equal(result.plan.tx.value, '2000000000000000');
+  assert.equal(result.plan.amountInEth, 0.001);
+});
+
+test('buildSwapPlan refuses a swapTransaction with no value (fail closed)', async () => {
+  // parseQuote produces value: null when the API omits it - amountIn
+  // must never be substituted for the missing value.
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: null },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_MISSING');
+});
+
+test('buildSwapPlan refuses a swapTransaction with a non-numeric value', async () => {
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: 'not-a-number' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_INVALID');
+});
+
+test('buildSwapPlan refuses a tx value above the maximum before the balance check', async () => {
+  // Existing behavior, preserved: the value check fires first, so a
+  // value above the maximum is refused even with a rich balance.
+  const result = await buildSwapPlan(purchase, {
+    quoteFn: async () => goodQuote({
+      amountIn: '1000000000000000',
+      maximumAmountIn: '2000000000000000',
+      swapTransaction: { to: UNIVERSAL_ROUTER_ADDRESS, data: '0x1234', value: '3000000000000000' },
+    }),
+    getEthBalanceFn: richBalance,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'QUOTE_VALUE_HIGH');
+});
+
 // --- P1: Rule 0 fails closed when an identity field is absent ---
 
 test('buildSwapPlan refuses a quote with no tokenIn', async () => {

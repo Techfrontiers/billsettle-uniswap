@@ -115,7 +115,7 @@ quoted limit, which the incident proved can be too low.
 
 ```bash
 npm install
-npm test            # 109 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
+npm test            # 114 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
 npm run start:mock  # the three scenarios, mocked (no key, no money)
 ```
 
@@ -154,7 +154,7 @@ src/
                        server-side offer store (offers.js), payment
                        verification (verify.js), x402 accepts
   audit/log.js         decision log (JSONL)
-test/                  109 tests (policy, loop, signing, scenarios, uniswap,
+test/                  114 tests (policy, loop, signing, scenarios, uniswap,
                        chain, signing-server, seller-endpoint, seller-offers,
                        seller-verify, x402)
 FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
@@ -178,8 +178,9 @@ FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform
   present in the raw API response, nothing is filled from the request),
   delivers ≥ the price, its tx value is within [input, maximum] (the live
   API sets value == maximumAmount), routes CLASSIC (AMM), points at the
-  Universal Router, and the agent can fund it + a gas reserve. A receipt
-  with no USDC gain is a failed swap.
+  Universal Router, and the agent can fund the tx value + a gas reserve
+  (the preflight is against the actual tx value, not the estimated
+  input). A receipt with no USDC gain is a failed swap.
 - The swap's gas is estimated on-chain before sending (max of quote and
   estimate + 20% buffer). If estimation is unavailable the send is
   refused — there is no fallback to the quoted limit.

@@ -24,9 +24,14 @@
 //      maximum (maximumAmountIn); without a maximum, exactly the input.
 //      (Live API: value == maximumAmount == amount * (1 + slippage) —
 //      the router receives the max input and refunds the excess.)
-//   5. The agent's ETH balance must cover the swap input + a gas reserve.
-//      If it cannot, the purchase fails with no transaction (the seller is
-//      never promised a payment the agent cannot fund).
+//   5. The agent's ETH balance must cover the swap's ACTUAL tx value +
+//      a gas reserve. For EXACT_OUTPUT the tx value is the
+//      slippage-capped maximum (maximumAmountIn), which can exceed the
+//      estimated input (amountIn); checking against amountIn would
+//      approve a swap the agent cannot fund. The value checked is the
+//      validated swapTransaction.value (Rule 4b) - never amountIn.
+//      If it cannot, the purchase fails with no transaction (the seller
+//      is never promised a payment the agent cannot fund).
 //   6. After the swap receipt, the agent's USDC balance must have grown by
 //      at least the purchased amount. A receipt with status 1 but no USDC
 //      is treated as a failed delivery, not a success.
@@ -159,9 +164,16 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
   // at the quoted price; a value above the maximum overpays ETH the
   // quote never authorized. If the quote carries no maximumAmount
   // (older/docs shape), the value must equal the quoted input exactly.
+  // The value must be PRESENT - a missing value is refused (fail
+  // closed). The quoted input is never substituted for it: the value
+  // is what the router actually receives, and it is what Rule 5
+  // prefights against.
+  if (tx.value == null) {
+    return { ok: false, reason: 'QUOTE_VALUE_MISSING', detail: 'swapTransaction carries no value' };
+  }
   let txValue;
   try {
-    txValue = BigInt(tx.value ?? quote.amountIn);
+    txValue = BigInt(tx.value);
   } catch {
     return { ok: false, reason: 'QUOTE_VALUE_INVALID', detail: `swap tx value ${tx.value} is not a number` };
   }
@@ -190,19 +202,25 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
     };
   }
 
-  // Rule 5: preflight — the agent must be able to fund the swap + gas.
+  // Rule 5: preflight - the agent must be able to fund the ACTUAL swap
+  // value + gas. The value is the validated txValue from Rule 4b (for
+  // EXACT_OUTPUT, the slippage-capped maximum), not the estimated
+  // input (amountIn). A balance that covers amountIn + gas but not the
+  // tx value + gas is refused - the router receives txValue, so that
+  // is what the agent must hold.
   const inputEth = Number(ethers.formatEther(BigInt(quote.amountIn)));
+  const txValueEth = Number(ethers.formatEther(txValue));
   let ethBalance;
   try {
     ethBalance = await getEthBalanceFn(AGENT_ADDRESS);
   } catch (err) {
     return { ok: false, reason: 'BALANCE_CHECK_FAILED', detail: err.message };
   }
-  if (ethBalance < inputEth + GAS_RESERVE_ETH) {
+  if (ethBalance < txValueEth + GAS_RESERVE_ETH) {
     return {
       ok: false,
       reason: 'INSUFFICIENT_ETH',
-      detail: `agent has ${ethBalance.toFixed(4)} ETH, swap needs ${inputEth.toFixed(4)} ETH + ${GAS_RESERVE_ETH} ETH gas reserve`,
+      detail: `agent has ${ethBalance.toFixed(4)} ETH, swap sends ${txValueEth.toFixed(4)} ETH + ${GAS_RESERVE_ETH} ETH gas reserve`,
     };
   }
 
@@ -222,7 +240,7 @@ export async function buildSwapPlan(purchase, { quoteFn = getQuote, swapFn = get
       tx: {
         to: tx.to,
         data: tx.data,
-        value: String(tx.value ?? quote.amountIn),
+        value: String(txValue),
         gasLimit: tx.gasLimit ? String(tx.gasLimit) : undefined,
       },
       swapper: AGENT_ADDRESS,
