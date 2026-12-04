@@ -109,13 +109,19 @@ still leaves headroom; unused gas is refunded on success, so the buffer
 costs nothing extra. The re-run resolved to 481,362 and succeeded.
 If estimation fails for any reason (revert, transport, RPC down), the
 send is refused outright (fail-closed) — there is no fallback to the
-quoted limit, which the incident proved can be too low.
+quoted limit, which the incident proved can be too low. Before giving
+up, the estimate is retried a bounded number of times (5 attempts, 3s
+apart) because a failure can be a transient stale RPC read: on Dec 4
+14:18 the S1 payment's estimation hit a node that had not yet seen the
+swap block and reverted with "transfer amount exceeds balance" even
+though the 5 USDC was already there. If every attempt fails, the send
+is still refused — fail-closed is preserved.
 
 ## How to run
 
 ```bash
 npm install
-npm test            # 114 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
+npm test            # 117 tests (policy, loop, signing, scenarios, uniswap, chain, signing-server, seller-endpoint, seller-offers, seller-verify, x402)
 npm run start:mock  # the three scenarios, mocked (no key, no money)
 ```
 
@@ -137,7 +143,8 @@ decision is logged to `data/decisions.jsonl`.
 
 Note: after pulling a new commit, restart the signer + seller processes
 so they run the new code (they load it at startup). The live demo has not
-been re-run against the post-d7a1bd1 review fixes.
+been re-run against the post-d7a1bd1 review fixes (incl. the Dec 4 14:18
+stale-RPC estimation retry).
 
 ## Repo layout
 
@@ -154,7 +161,7 @@ src/
                        server-side offer store (offers.js), payment
                        verification (verify.js), x402 accepts
   audit/log.js         decision log (JSONL)
-test/                  114 tests (policy, loop, signing, scenarios, uniswap,
+test/                  117 tests (policy, loop, signing, scenarios, uniswap,
                        chain, signing-server, seller-endpoint, seller-offers,
                        seller-verify, x402)
 FEEDBACK.md            honest feedback on the Uniswap API + Developer Platform

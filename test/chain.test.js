@@ -96,6 +96,7 @@ test('resolveGasLimit: a reverting transaction is refused (estimation throws CAL
       apiGasLimit: '384697',
       from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
       provider: mockProvider,
+      retryDelayMs: 0,
     }),
     /would revert/,
   );
@@ -117,6 +118,7 @@ test('resolveGasLimit: a transport failure FAILS CLOSED (no fallback to the quot
       apiGasLimit: '384697',
       from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
       provider: mockProvider,
+      retryDelayMs: 0,
     }),
     /gas estimation unavailable/,
   );
@@ -133,7 +135,89 @@ test('resolveGasLimit: a transport failure with no quote also fails closed', asy
       value: '0',
       from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
       provider: mockProvider,
+      retryDelayMs: 0,
     }),
     /gas estimation unavailable/,
   );
+});
+
+// --- resolveGasLimit retry: the Dec 4 2026 14:18 S1 payment stale read ----
+// The S1 payment's estimateGas reverted with "ERC20: transfer amount
+// exceeds balance" because the RPC node had not yet seen the swap block
+// (12268113, mined 14:18:48; estimation ran 14:18:54). The balance was
+// there — verifySwap had just seen 5 USDC — but the estimation node was
+// stale. A bounded retry with a delay lets the node catch up; a genuine
+// failure still fails closed after the attempts are exhausted.
+
+test('resolveGasLimit: a stale-read revert then succeeds on retry (Dec 4 14:18 S1 payment)', async () => {
+  const revert = new Error('ERC20: transfer amount exceeds balance');
+  revert.code = 'CALL_EXCEPTION';
+  let calls = 0;
+  const mockProvider = {
+    estimateGas: async () => {
+      calls++;
+      if (calls <= 2) throw revert; // stale node: first 2 attempts see balance 0
+      return 100000n; // node caught up: the 5 USDC is visible now
+    },
+  };
+  const limit = await resolveGasLimit({
+    to: USDC_ADDRESS,
+    data: '0x1234',
+    value: '0',
+    from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+    provider: mockProvider,
+    retryDelayMs: 0,
+  });
+  assert.equal(calls, 3, 'must retry until the stale read clears');
+  assert.equal(limit, (100000n * 120n) / 100n);
+});
+
+test('resolveGasLimit: a persistent revert fails closed after all attempts (no infinite retry)', async () => {
+  const revert = new Error('execution reverted');
+  revert.code = 'CALL_EXCEPTION';
+  let calls = 0;
+  const mockProvider = {
+    estimateGas: async () => {
+      calls++;
+      throw revert;
+    },
+  };
+  await assert.rejects(
+    () => resolveGasLimit({
+      to: UNIVERSAL_ROUTER_ADDRESS,
+      data: '0x1234',
+      value: '0',
+      apiGasLimit: '384697',
+      from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+      provider: mockProvider,
+      retryAttempts: 3,
+      retryDelayMs: 0,
+    }),
+    /would revert/,
+  );
+  assert.equal(calls, 3, 'must try exactly retryAttempts times, then give up');
+});
+
+test('resolveGasLimit: a transient transport failure then succeeds on retry', async () => {
+  const netErr = new Error('fetch failed');
+  netErr.code = 'NETWORK_ERROR';
+  let calls = 0;
+  const mockProvider = {
+    estimateGas: async () => {
+      calls++;
+      if (calls === 1) throw netErr;
+      return 200000n;
+    },
+  };
+  const limit = await resolveGasLimit({
+    to: UNIVERSAL_ROUTER_ADDRESS,
+    data: '0x1234',
+    value: '0',
+    apiGasLimit: '100000',
+    from: '0x84e3dE15B3355A01Cd49B031747cE3e589A0F878',
+    provider: mockProvider,
+    retryDelayMs: 0,
+  });
+  assert.equal(calls, 2, 'must retry once after the transport blip');
+  assert.equal(limit, (200000n * 120n) / 100n);
 });
