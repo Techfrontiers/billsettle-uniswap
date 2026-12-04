@@ -75,7 +75,9 @@ Policy limits: per-purchase cap **10 USDC**, daily auto **100 USDC**,
 anomaly ≥ 5× seller median → owner approval. Risk bands 0–29 approve /
 30–69 needs approval / 70–100 reject. See `src/policy/engine.js`.
 
-## Live demo evidence (Sepolia, commit d7a1bd1, Dec 4 2026)
+## Live demo evidence (Sepolia, Dec 4 2026)
+
+### First successful run (commit d7a1bd1)
 
 The demo ran live twice. The first run's swap reverted (see Gas Estimation
 Fix below); the re-run after the fix completed S1 with real transactions,
@@ -85,13 +87,22 @@ verified on-chain:
 - Payment: [0xa10511e99f39dc906ee9d044b00d7806d2f2f95a419b25a0f9e9400429637fbb](https://sepolia.etherscan.io/tx/0xa10511e99f39dc906ee9d044b00d7806d2f2f95a419b25a0f9e9400429637fbb) — status 1, block 12267867, 5 USDC to DataHub, goods delivered (Gold price report for 2026-12-04).
 - S2/S3 blocked with zero transactions. Agent nonce 3 (failed swap + swap + payment — no extra transactions). Balances after: agent ETH ~0.0499, agent USDC 0 (5 in, 5 out), DataHub USDC 5.
 
-The review fixes after d7a1bd1 (quote identity checks, x402 accepts
-verification, seller settlement hardening, gas fail-closed, seller price
-integrity — the seller's stored offer price, atomic settle claims, offer
-expiry — and the swap-value check) are verified by tests only — the live
-demo has NOT been re-run against them. The live evidence above is from
-d7a1bd1 and is not presented as a result of the later commits. A live
-re-run is recommended before submission.
+### Re-run after the stale-RPC fixes (commit 9b4ae22)
+
+The review fixes after d7a1bd1 exposed a stale-RPC failure: at d80d5b7
+S1's payment estimation hit a node that had not yet seen the swap block
+and reverted ("transfer amount exceeds balance"), and the next attempt
+failed in verifySwap (SWAP_SHORT, gained 0) for the same reason. The
+fixes — a bounded estimation retry (5x, 3s) in resolveGasLimit and a
+balance poll (8x, 2s) in verifySwap/verifyPayment — were live-verified
+in a full re-run at 9b4ae22 (120/120 tests):
+
+- Swap: [0x3a466292fdeefdc3d9f5f2ae960f5a66feb1be9d8bbaaf9f94f0a15e4b8d09fb](https://sepolia.etherscan.io/tx/0x3a466292fdeefdc3d9f5f2ae960f5a66feb1be9d8bbaaf9f94f0a15e4b8d09fb) — status 1, block 12268403, gasUsed 200,382, 5 USDC received by the agent.
+- Payment: [0x746311f309b99b0f3b38014d676679e8075e23f68c7348eb8140f4ce0dca8536](https://sepolia.etherscan.io/tx/0x746311f309b99b0f3b38014d676679e8075e23f68c7348eb8140f4ce0dca8536) — status 1, block 12268405, gasUsed 53,859, 5 USDC to DataHub, goods delivered (Gold price report for 2026-12-04).
+- S2/S3 blocked with zero transactions. Agent nonce 7 (was 5 before the
+run; +2 = S1 swap + payment only). Balances after: agent USDC 10 (the
+agent held 5 USDC left over from the two failed S1 attempts, swapped 5
+more, paid 5), DataHub USDC 10.
 
 ## Gas estimation fix (commit d7a1bd1)
 
@@ -150,9 +161,8 @@ is obtained by swapping — the agent never needs USDC in advance. Every
 decision is logged to `data/decisions.jsonl`.
 
 Note: after pulling a new commit, restart the signer + seller processes
-so they run the new code (they load it at startup). The live demo has not
-been re-run against the post-d7a1bd1 review fixes (incl. the Dec 4
-stale-RPC estimation retry and the balance-poll fix).
+so they run the new code (they load it at startup). The live demo was
+re-run successfully at 9b4ae22 (see Live demo evidence above).
 
 ## Repo layout
 
