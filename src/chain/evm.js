@@ -53,3 +53,45 @@ export async function waitForReceipt(txHash, timeoutMs = 120000) {
 export function explorerTxUrl(txHash) {
   return `https://sepolia.etherscan.io/tx/${txHash}`;
 }
+
+// Resolve the gas limit for a transaction about to be sent.
+//
+// A quoted gas limit is an estimate, not ground truth. On Dec 4 2026 the
+// Uniswap API quoted 384,697 gas for the S1 swap (ETH -> 5 USDC), but the
+// swap actually needs 401,135 gas (measured on-chain with
+// eth_estimateGas) — 4.3% more. The transaction was sent with the quoted
+// limit, a sub-call ran out of gas, and the whole transaction reverted
+// on-chain (status 0; gasUsed 283,316 < limit 384,697, because the EVM
+// forwards at most 63/64 of the remaining gas to a sub-call, so a
+// sub-call out-of-gas does not consume the full limit). So a quoted
+// limit is never trusted: the gas is estimated on-chain right before
+// sending, and the limit is the larger of the quote and the estimate
+// plus a 20% safety buffer.
+//
+// If estimation fails because the transaction would revert, the error is
+// re-thrown — the caller must refuse to send a doomed transaction (it
+// would burn gas and revert on-chain). If estimation fails for a
+// transport reason, the quoted limit is used when present; otherwise
+// null is returned and the caller omits the gas limit so ethers
+// estimates it at send time.
+export const GAS_LIMIT_BUFFER_PERCENT = 20;
+
+export async function resolveGasLimit({ to, data, value, apiGasLimit, from, provider: prov } = {}) {
+  const p = prov ?? provider();
+  let estimate = null;
+  try {
+    estimate = await p.estimateGas({ to, data, value: BigInt(value ?? '0'), from });
+  } catch (err) {
+    // A revert during estimation means the tx would revert on-chain.
+    // ethers marks that CALL_EXCEPTION; anything else is a transport
+    // problem and we fall back to the quoted limit.
+    if (err && err.code === 'CALL_EXCEPTION') {
+      throw new Error(`gas estimation failed: transaction would revert: ${err.message}`);
+    }
+    if (apiGasLimit != null) return BigInt(apiGasLimit);
+    return null;
+  }
+  const api = apiGasLimit != null ? BigInt(apiGasLimit) : 0n;
+  const base = api > estimate ? api : estimate;
+  return (base * BigInt(100 + GAS_LIMIT_BUFFER_PERCENT)) / 100n;
+}

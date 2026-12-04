@@ -47,6 +47,16 @@ the real build and the real live test on Sepolia.
   `amountIn` / `amountOut`. The first parse of my client failed on this
   and I had to fix it against the live response — the docs' shape is not
   the live shape.)
+- **The quote's `gasLimit` underestimates the real cost.** The
+  `swapTransaction.gasLimit` for the S1 swap was 384,697, but the swap
+  actually needs 401,135 gas (measured with `eth_estimateGas`) — 4.3%
+  more. I sent the transaction with the quoted limit and it reverted
+  on-chain (status 0, tx
+  `0x1a8c5eb843ba5d354586aba47c7d94d94bcef921ab30a19c7e4e12805ac270c5`).
+  The API's gas estimate is a hint, not ground truth; I now estimate gas
+  on-chain before sending and add a 20% buffer. A `gasLimit` that already
+  includes a safety margin (or a documented note that integrators must
+  re-estimate) would have saved a failed transaction.
 - **Testnet pool prices are far from mainnet.** The Sepolia WETH/USDC
   pool quoted 0.000106 ETH for 5 USDC (an implied ~$47k/ETH). That is a
   testnet artifact, not a bug — but it means a demo that assumes a
@@ -75,6 +85,10 @@ the real build and the real live test on Sepolia.
    a clear `signatureRequired: true` flag when a quote needs Permit2.
 5. Note explicitly that Guidestar / UniswapX minimums make small
    testnet swaps AMM-only in practice.
+6. Make the quoted `gasLimit` conservative (include a safety margin) or
+   document that integrators must re-estimate gas on-chain before
+   sending — the quoted value underestimated a real swap by 4.3% and
+   the transaction reverted.
 
 ## Verdict
 

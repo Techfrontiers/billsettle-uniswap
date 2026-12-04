@@ -15,7 +15,7 @@ import { AGENT_KEY_FILE, CHAIN_ID, HMAC_SECRET_FILE, SEPOLIA_RPC_URL, SIGNING_PO
 import { loadAgentKey } from './keyfile.js';
 import { loadHmacSecret } from './hmac.js';
 import { createSigningService } from './service.js';
-import { provider } from '../chain/evm.js';
+import { provider, resolveGasLimit } from '../chain/evm.js';
 
 const key = loadAgentKey(AGENT_KEY_FILE);
 const hmacSecret = loadHmacSecret(HMAC_SECRET_FILE);
@@ -29,7 +29,20 @@ async function send(operation) {
     data: operation.tx.data,
     value: BigInt(operation.tx.value ?? '0'),
   };
-  if (operation.tx.gasLimit) tx.gasLimit = BigInt(operation.tx.gasLimit);
+  // Never trust a quoted gas limit: the Uniswap API quoted 384,697 for
+  // the S1 swap but the swap needs 401,135 gas, and the transaction
+  // reverted on-chain (Dec 4 2026, tx 0x1a8c5eb8...). resolveGasLimit
+  // estimates on-chain right before sending and takes the larger of the
+  // quote and the estimate + 20%. If estimation says the tx would
+  // revert, it throws and the send is refused before any gas is spent.
+  // (The gas limit is not part of the HMAC canonical operation, so
+  // resolving it here does not invalidate the authorization.)
+  const gasLimit = await resolveGasLimit({
+    ...tx,
+    apiGasLimit: operation.tx.gasLimit,
+    from: wallet.address,
+  });
+  if (gasLimit != null) tx.gasLimit = gasLimit;
   const sent = await wallet.sendTransaction(tx);
   console.log(`[signer] sent ${operation.kind} tx ${sent.hash}`);
   const receipt = await sent.wait(1);
